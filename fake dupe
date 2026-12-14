@@ -1,0 +1,515 @@
+-- ELM Hub | Fake Drop Utility + Key System (ELM_HUB_2026 • Made by ELM Hub)
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local REQUIRED_KEY = "ELM_HUB_2026"
+
+for _, name in ipairs({ "ELMHubFakeDrop", "ELMHubKeyGate" }) do
+	local old = PlayerGui:FindFirstChild(name)
+	if old then
+		old:Destroy()
+	end
+end
+
+-- ==================== MAIN FAKE DROP UI ====================
+local function openFakeDropHub()
+	local state = {
+		activeDrops = {},
+		dropCount = 0,
+		ghostTransparency = 0.25,
+		hoverSpin = false,
+		stackInPlace = true,
+		stackAnchorPos = nil,
+		currentStackTopY = nil,
+	}
+
+	local function getCharacterParts()
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		return char, hum, hrp
+	end
+
+	local function getEquippedTool()
+		local char = LocalPlayer.Character
+		if not char then return nil end
+		for _, child in ipairs(char:GetChildren()) do
+			if child:IsA("Tool") then
+				return child
+			end
+		end
+		return nil
+	end
+
+	local function clearFakeDrops()
+		for _, item in ipairs(state.activeDrops) do
+			if item and item.Parent then
+				item:Destroy()
+			end
+		end
+		table.clear(state.activeDrops)
+		state.dropCount = 0
+		state.stackAnchorPos = nil
+		state.currentStackTopY = nil
+	end
+
+	local function getFloorY(pos, ignoreModel)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		local ignoreList = {}
+		if LocalPlayer.Character then
+			table.insert(ignoreList, LocalPlayer.Character)
+		end
+		for _, m in ipairs(state.activeDrops) do
+			if m and m ~= ignoreModel then
+				table.insert(ignoreList, m)
+			end
+		end
+		params.FilterDescendantsInstances = ignoreList
+
+		local result = workspace:Raycast(pos + Vector3.new(0, 6, 0), Vector3.new(0, -30, 0), params)
+		if result then
+			return result.Position.Y
+		end
+		return pos.Y - 2.5
+	end
+
+	local function spawnFakeDrop()
+		local char, _, hrp = getCharacterParts()
+		if not char or not hrp then
+			return false, "Character not ready"
+		end
+
+		local tool = getEquippedTool()
+		if not tool then
+			return false, "Hold/equip an item first"
+		end
+
+		local fakeModel = Instance.new("Model")
+		fakeModel.Name = "ELM_FakeDrop_" .. tool.Name
+
+		local parts = {}
+		for _, desc in ipairs(tool:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				local clone = desc:Clone()
+				for _, sub in ipairs(clone:GetDescendants()) do
+					if sub:IsA("Script") or sub:IsA("LocalScript") or sub:IsA("TouchTransmitter") or sub:IsA("ClickDetector") then
+						sub:Destroy()
+					end
+				end
+				clone.Anchored = true
+				clone.CanCollide = false
+				clone.CanTouch = false
+				clone.CanQuery = false
+				clone.Transparency = math.max(clone.Transparency, state.ghostTransparency)
+				clone.Parent = fakeModel
+				table.insert(parts, clone)
+			end
+		end
+
+		if #parts == 0 then
+			fakeModel:Destroy()
+			return false, "Item has no visual parts"
+		end
+
+		fakeModel.PrimaryPart = parts[1]
+		fakeModel.Parent = workspace
+
+		local extentsSize = fakeModel:GetExtentsSize()
+		local itemHeight = math.max(extentsSize.Y, 0.5)
+
+		local baseXZ
+		if state.stackInPlace and state.stackAnchorPos then
+			baseXZ = Vector3.new(state.stackAnchorPos.X, 0, state.stackAnchorPos.Z)
+		else
+			local frontPos = (hrp.CFrame * CFrame.new(0, 0, -3.5)).Position
+			baseXZ = Vector3.new(frontPos.X, 0, frontPos.Z)
+			if state.stackInPlace then
+				state.stackAnchorPos = frontPos
+			end
+		end
+
+		local bottomY
+		if state.stackInPlace and state.currentStackTopY then
+			bottomY = state.currentStackTopY
+		else
+			bottomY = getFloorY(Vector3.new(baseXZ.X, hrp.Position.Y, baseXZ.Z), fakeModel)
+		end
+
+		local targetCenterY = bottomY + (itemHeight * 0.5)
+		local currentPivot = fakeModel:GetPivot()
+		local targetPivot = CFrame.new(baseXZ.X, targetCenterY, baseXZ.Z) * currentPivot.Rotation
+		fakeModel:PivotTo(targetPivot)
+
+		local _, postSize = fakeModel:GetBoundingBox()
+		local actualHeight = math.max(postSize.Y, itemHeight)
+		state.currentStackTopY = targetCenterY + (actualHeight * 0.5)
+
+		local hl = Instance.new("Highlight")
+		hl.FillColor = Color3.fromRGB(165, 85, 255)
+		hl.FillTransparency = 0.75
+		hl.OutlineColor = Color3.fromRGB(220, 175, 255)
+		hl.OutlineTransparency = 0.35
+		hl.Parent = fakeModel
+
+		table.insert(state.activeDrops, fakeModel)
+		state.dropCount += 1
+
+		return true, string.format("Stacked #%d: %s", state.dropCount, tool.Name)
+	end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "ELMHubFakeDrop"
+	screenGui.ResetOnSpawn = false
+	screenGui.DisplayOrder = 55
+	screenGui.Parent = PlayerGui
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Size = UDim2.fromOffset(248, 242)
+	mainFrame.Position = UDim2.new(0.5, -124, 0.26, 0)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(16, 15, 24)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Active = true
+	mainFrame.Parent = screenGui
+	Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 12)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(155, 75, 245)
+	stroke.Thickness = 1.5
+	stroke.Parent = mainFrame
+
+	local header = Instance.new("Frame")
+	header.Size = UDim2.new(1, 0, 0, 32)
+	header.BackgroundColor3 = Color3.fromRGB(24, 21, 36)
+	header.BorderSizePixel = 0
+	header.Active = true
+	header.Parent = mainFrame
+	Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -38, 1, 0)
+	title.Position = UDim2.fromOffset(10, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "FAKE DROP // Made by ELM Hub"
+	title.Font = Enum.Font.GothamBlack
+	title.TextSize = 11
+	title.TextColor3 = Color3.fromRGB(245, 242, 255)
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = header
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.fromOffset(22, 22)
+	closeBtn.Position = UDim2.new(1, -27, 0.5, -11)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(48, 42, 68)
+	closeBtn.Text = "×"
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 14
+	closeBtn.TextColor3 = Color3.fromRGB(235, 230, 248)
+	closeBtn.Parent = header
+	Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
+
+	local statusLbl = Instance.new("TextLabel")
+	statusLbl.Size = UDim2.new(1, -18, 0, 20)
+	statusLbl.Position = UDim2.fromOffset(9, 38)
+	statusLbl.BackgroundTransparency = 1
+	statusLbl.Text = "Status: Key Accepted • Made by ELM Hub"
+	statusLbl.Font = Enum.Font.GothamSemibold
+	statusLbl.TextSize = 10
+	statusLbl.TextColor3 = Color3.fromRGB(198, 190, 225)
+	statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+	statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	statusLbl.Parent = mainFrame
+
+	local dropBtn = Instance.new("TextButton")
+	dropBtn.Size = UDim2.new(1, -18, 0, 40)
+	dropBtn.Position = UDim2.fromOffset(9, 62)
+	dropBtn.BackgroundColor3 = Color3.fromRGB(130, 52, 225)
+	dropBtn.Text = "STACK FAKE DROP"
+	dropBtn.Font = Enum.Font.GothamBlack
+	dropBtn.TextSize = 11
+	dropBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	dropBtn.Parent = mainFrame
+	Instance.new("UICorner", dropBtn).CornerRadius = UDim.new(0, 8)
+
+	local stackModeBtn = Instance.new("TextButton")
+	stackModeBtn.Size = UDim2.new(0.5, -12, 0, 30)
+	stackModeBtn.Position = UDim2.fromOffset(9, 108)
+	stackModeBtn.BackgroundColor3 = Color3.fromRGB(70, 46, 112)
+	stackModeBtn.Text = "Stack Spot: LOCKED"
+	stackModeBtn.Font = Enum.Font.GothamBold
+	stackModeBtn.TextSize = 10
+	stackModeBtn.TextColor3 = Color3.fromRGB(240, 235, 255)
+	stackModeBtn.Parent = mainFrame
+	Instance.new("UICorner", stackModeBtn).CornerRadius = UDim.new(0, 7)
+
+	local spinToggleBtn = Instance.new("TextButton")
+	spinToggleBtn.Size = UDim2.new(0.5, -12, 0, 30)
+	spinToggleBtn.Position = UDim2.new(0.5, 3, 0, 108)
+	spinToggleBtn.BackgroundColor3 = Color3.fromRGB(36, 34, 48)
+	spinToggleBtn.Text = "Float Spin: OFF"
+	spinToggleBtn.Font = Enum.Font.GothamBold
+	spinToggleBtn.TextSize = 10
+	spinToggleBtn.TextColor3 = Color3.fromRGB(235, 232, 248)
+	spinToggleBtn.Parent = mainFrame
+	Instance.new("UICorner", spinToggleBtn).CornerRadius = UDim.new(0, 7)
+
+	local clearBtn = Instance.new("TextButton")
+	clearBtn.Size = UDim2.new(1, -18, 0, 28)
+	clearBtn.Position = UDim2.fromOffset(9, 144)
+	clearBtn.BackgroundColor3 = Color3.fromRGB(72, 34, 48)
+	clearBtn.Text = "Clear Drops (0)"
+	clearBtn.Font = Enum.Font.GothamBold
+	clearBtn.TextSize = 10
+	clearBtn.TextColor3 = Color3.fromRGB(250, 210, 220)
+	clearBtn.Parent = mainFrame
+	Instance.new("UICorner", clearBtn).CornerRadius = UDim.new(0, 7)
+
+	local creditBanner = Instance.new("TextLabel")
+	creditBanner.Size = UDim2.new(1, -18, 0, 24)
+	creditBanner.Position = UDim2.fromOffset(9, 178)
+	creditBanner.BackgroundColor3 = Color3.fromRGB(24, 21, 36)
+	creditBanner.Text = "Made by ELM Hub"
+	creditBanner.Font = Enum.Font.GothamBold
+	creditBanner.TextSize = 11
+	creditBanner.TextColor3 = Color3.fromRGB(195, 145, 255)
+	creditBanner.Parent = mainFrame
+	Instance.new("UICorner", creditBanner).CornerRadius = UDim.new(0, 6)
+
+	local footer = Instance.new("TextLabel")
+	footer.Size = UDim2.new(1, -18, 0, 16)
+	footer.Position = UDim2.fromOffset(9, 210)
+	footer.BackgroundTransparency = 1
+	footer.Text = "ELM Hub • Stacked Visual Drop"
+	footer.Font = Enum.Font.Gotham
+	footer.TextSize = 10
+	footer.TextColor3 = Color3.fromRGB(135, 130, 162)
+	footer.Parent = mainFrame
+
+	dropBtn.MouseButton1Click:Connect(function()
+		local ok, msg = spawnFakeDrop()
+		statusLbl.Text = "Status: " .. msg
+		clearBtn.Text = string.format("Clear Drops (%d)", state.dropCount)
+	end)
+
+	stackModeBtn.MouseButton1Click:Connect(function()
+		state.stackInPlace = not state.stackInPlace
+		state.stackAnchorPos = nil
+		state.currentStackTopY = nil
+		stackModeBtn.Text = state.stackInPlace and "Stack Spot: LOCKED" or "Stack Spot: MOVING"
+	end)
+
+	spinToggleBtn.MouseButton1Click:Connect(function()
+		state.hoverSpin = not state.hoverSpin
+		spinToggleBtn.Text = state.hoverSpin and "Float Spin: ON" or "Float Spin: OFF"
+		spinToggleBtn.BackgroundColor3 = state.hoverSpin and Color3.fromRGB(52, 44, 78) or Color3.fromRGB(36, 34, 48)
+	end)
+
+	clearBtn.MouseButton1Click:Connect(function()
+		clearFakeDrops()
+		clearBtn.Text = "Clear Drops (0)"
+		statusLbl.Text = "Status: Cleared • Made by ELM Hub"
+	end)
+
+	do
+		local dragging = false
+		local dragInput = nil
+		local dragStart = Vector2.zero
+		local startPos = mainFrame.Position
+
+		header.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragInput = input
+				dragStart = input.Position
+				startPos = mainFrame.Position
+			end
+		end)
+
+		header.InputEnded:Connect(function(input)
+			if input == dragInput then
+				dragging = false
+				dragInput = nil
+			end
+		end)
+
+		UserInputService.InputChanged:Connect(function(input)
+			if dragging and input == dragInput then
+				if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+					local delta = input.Position - dragStart
+					mainFrame.Position = UDim2.new(
+						startPos.X.Scale,
+						startPos.X.Offset + delta.X,
+						startPos.Y.Scale,
+						startPos.Y.Offset + delta.Y
+					)
+				end
+			end
+		end)
+	end
+
+	closeBtn.MouseButton1Click:Connect(function()
+		clearFakeDrops()
+		screenGui:Destroy()
+	end)
+end
+
+-- ==================== KEY GATE UI ====================
+local keyGui = Instance.new("ScreenGui")
+keyGui.Name = "ELMHubKeyGate"
+keyGui.ResetOnSpawn = false
+keyGui.DisplayOrder = 60
+keyGui.Parent = PlayerGui
+
+local keyFrame = Instance.new("Frame")
+keyFrame.Size = UDim2.fromOffset(250, 176)
+keyFrame.Position = UDim2.new(0.5, -125, 0.3, 0)
+keyFrame.BackgroundColor3 = Color3.fromRGB(16, 15, 24)
+keyFrame.BorderSizePixel = 0
+keyFrame.Active = true
+keyFrame.Parent = keyGui
+Instance.new("UICorner", keyFrame).CornerRadius = UDim.new(0, 12)
+
+local keyStroke = Instance.new("UIStroke")
+keyStroke.Color = Color3.fromRGB(155, 75, 245)
+keyStroke.Thickness = 1.5
+keyStroke.Parent = keyFrame
+
+local keyHeader = Instance.new("Frame")
+keyHeader.Size = UDim2.new(1, 0, 0, 32)
+keyHeader.BackgroundColor3 = Color3.fromRGB(24, 21, 36)
+keyHeader.BorderSizePixel = 0
+keyHeader.Active = true
+keyHeader.Parent = keyFrame
+Instance.new("UICorner", keyHeader).CornerRadius = UDim.new(0, 12)
+
+local keyTitle = Instance.new("TextLabel")
+keyTitle.Size = UDim2.new(1, -38, 1, 0)
+keyTitle.Position = UDim2.fromOffset(10, 0)
+keyTitle.BackgroundTransparency = 1
+keyTitle.Text = "KEY SYSTEM // Made by ELM Hub"
+keyTitle.Font = Enum.Font.GothamBlack
+keyTitle.TextSize = 11
+keyTitle.TextColor3 = Color3.fromRGB(245, 242, 255)
+keyTitle.TextXAlignment = Enum.TextXAlignment.Left
+keyTitle.Parent = keyHeader
+
+local keyCloseBtn = Instance.new("TextButton")
+keyCloseBtn.Size = UDim2.fromOffset(22, 22)
+keyCloseBtn.Position = UDim2.new(1, -27, 0.5, -11)
+keyCloseBtn.BackgroundColor3 = Color3.fromRGB(48, 42, 68)
+keyCloseBtn.Text = "×"
+keyCloseBtn.Font = Enum.Font.GothamBold
+keyCloseBtn.TextSize = 14
+keyCloseBtn.TextColor3 = Color3.fromRGB(235, 230, 248)
+keyCloseBtn.Parent = keyHeader
+Instance.new("UICorner", keyCloseBtn).CornerRadius = UDim.new(0, 5)
+
+local keyBox = Instance.new("TextBox")
+keyBox.Size = UDim2.new(1, -20, 0, 34)
+keyBox.Position = UDim2.fromOffset(10, 44)
+keyBox.BackgroundColor3 = Color3.fromRGB(28, 25, 42)
+keyBox.PlaceholderText = "Enter key..."
+keyBox.Text = ""
+keyBox.ClearTextOnFocus = false
+keyBox.Font = Enum.Font.GothamBold
+keyBox.TextSize = 11
+keyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+keyBox.PlaceholderColor3 = Color3.fromRGB(145, 138, 175)
+keyBox.Parent = keyFrame
+Instance.new("UICorner", keyBox).CornerRadius = UDim.new(0, 7)
+
+local submitBtn = Instance.new("TextButton")
+submitBtn.Size = UDim2.new(1, -20, 0, 36)
+submitBtn.Position = UDim2.fromOffset(10, 86)
+submitBtn.BackgroundColor3 = Color3.fromRGB(130, 52, 225)
+submitBtn.Text = "CHECK KEY"
+submitBtn.Font = Enum.Font.GothamBlack
+submitBtn.TextSize = 11
+submitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+submitBtn.Parent = keyFrame
+Instance.new("UICorner", submitBtn).CornerRadius = UDim.new(0, 8)
+
+local feedbackLbl = Instance.new("TextLabel")
+feedbackLbl.Size = UDim2.new(1, -20, 0, 22)
+feedbackLbl.Position = UDim2.fromOffset(10, 128)
+feedbackLbl.BackgroundTransparency = 1
+feedbackLbl.Text = "Access locked • Made by ELM Hub"
+feedbackLbl.Font = Enum.Font.GothamSemibold
+feedbackLbl.TextSize = 10
+feedbackLbl.TextColor3 = Color3.fromRGB(190, 180, 220)
+feedbackLbl.Parent = keyFrame
+
+local function attemptUnlock()
+	local typed = keyBox.Text:gsub("^%s*(.-)%s*$", "%1")
+	if typed == REQUIRED_KEY then
+		feedbackLbl.TextColor3 = Color3.fromRGB(115, 235, 155)
+		feedbackLbl.Text = "Key valid! Opening ELM Hub..."
+		task.delay(0.25, function()
+			if keyGui then
+				keyGui:Destroy()
+			end
+			openFakeDropHub()
+		end)
+	else
+		keyStroke.Color = Color3.fromRGB(235, 65, 85)
+		feedbackLbl.TextColor3 = Color3.fromRGB(255, 110, 125)
+		feedbackLbl.Text = "Incorrect key! Access denied."
+		task.delay(0.8, function()
+			if keyStroke then
+				keyStroke.Color = Color3.fromRGB(155, 75, 245)
+			end
+		end)
+	end
+end
+
+submitBtn.MouseButton1Click:Connect(attemptUnlock)
+keyBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then
+		attemptUnlock()
+	end
+end)
+
+keyCloseBtn.MouseButton1Click:Connect(function()
+	keyGui:Destroy()
+end)
+
+do
+	local dragging = false
+	local dragInput = nil
+	local dragStart = Vector2.zero
+	local startPos = keyFrame.Position
+
+	keyHeader.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragInput = input
+			dragStart = input.Position
+			startPos = keyFrame.Position
+		end
+	end)
+
+	keyHeader.InputEnded:Connect(function(input)
+		if input == dragInput then
+			dragging = false
+			dragInput = nil
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput then
+			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+				local delta = input.Position - dragStart
+				keyFrame.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end
+	end)
+end
